@@ -41,7 +41,7 @@ When the connected earbuds report a compatible Galaxy Buds equalizer mode, **Equ
 - In WinUSB mode, SSCv2 mutes the output it captures via WASAPI loopback and restores the mute state when it releases the output.
 - SSCv2 carries the headphone level and mute between codec mode and Windows when the Windows stereo endpoint is available. On reconnect, Windows may briefly expose the endpoint before SSCv2 can apply the saved level.
 - SSCv2 forwards headset media controls to Windows, including an AVRCP Pause command when the headphones send one. If the link drops during playback, SSCv2 can pause the player and wait for the headphones to reconnect in the selected mode.
-- By default, mute zeros the samples before encoding. **Settings → Fast unmute (WinUSB)** keeps sending audio once the headphones confirm zero volume. This avoids waiting for buffered silence to play out on unmute. Raising volume on the headphones may make audio audible. Leave this option off for private audio.
+- In WinUSB mode, mute silences audio before encoding until the headphones confirm zero volume. SSCv2 then resumes sending audio while the headphones stay muted so playback can resume quickly. Raising volume on the headphones may make audio audible.
 
 ### Audio and video sync
 

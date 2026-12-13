@@ -131,7 +131,6 @@ func (a *App) startWinUSBEngineLocked() error {
 		PID:             a.adapter.ID.PID,
 		Volume:          a.volumeLocked(),
 		HeadphonesMuted: a.s.HeadphonesMuted,
-		FastMute:        a.s.FastMute,
 		Debug:           a.s.Debug,
 		Lang:            i18n.Lang(),
 		MaxMTU:          a.s.MaxMTU,

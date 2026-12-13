@@ -52,7 +52,6 @@ const (
 	idEqualizerMenu
 	idNoiseControlMenu
 	idOpenSettingsFolder
-	idFastMute
 
 	idEqualizerBase    = 300
 	idNoiseControlBase = 310
@@ -282,7 +281,6 @@ func (a *App) menuWithEnvironment(env menuEnvironment) []tray.Item {
 			{Text: "English", ID: idLangEN, LiveLabel: true, Checked: lang == i18n.EN},
 		}},
 		{LiveLabel: true, MinWidth: 370, Text: T("Запускать при входе в Windows", "Start at Windows sign-in"), ID: idAutoStart, Checked: env.autoStart, Disabled: !env.autoStartKnown},
-		{LiveLabel: true, MinWidth: 370, Text: T("Быстрое снятие mute (WinUSB)", "Fast unmute (WinUSB)"), ID: idFastMute, Checked: a.s.FastMute, Disabled: busy || a.s.WindowsTestSigning},
 		{LiveLabel: true, MinWidth: 370, Text: T("Анимации", "Animations"), ID: idAnimations, Checked: !a.s.DisableAnimations},
 		{Separator: true},
 		{LiveLabel: true, MinWidth: 370, Text: T("Макс. MTU для Samsung Galaxy Buds2 Pro (1017 байт)", "Max MTU for Samsung Galaxy Buds2 Pro (1017 bytes)"), ID: idMaxMTU, Checked: a.s.MaxMTU, Disabled: busy},
@@ -328,8 +326,6 @@ func (a *App) command(id int) {
 	switch {
 	case id == idRepository:
 		openTarget("https://github.com/chesnokovap10/SSCv2")
-	case id == idFastMute:
-		go a.toggleFastMute()
 	case id == idVolMute:
 		a.adjustVolume(id)
 	case id == idModeOff:

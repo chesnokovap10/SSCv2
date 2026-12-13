@@ -31,7 +31,6 @@ type pipeline struct {
 	maxRaw         int
 	ts             uint32
 	pcm            []float32 // pending stereo samples (residual between callbacks)
-	fastMute       atomic.Bool
 	accum          []byte
 	active         atomic.Bool
 	errors         chan error // first failure of the current encoder
@@ -164,7 +163,7 @@ func (p *pipeline) onCapture(s []float32, frames, ch, rate int, discontinuity bo
 
 	// Apply volume to the incoming block before joining it to a partial
 	// codec frame. A later unmute cannot expose samples captured during mute.
-	p.applyVolume(p.pcm[len(p.pcm)-frames*2:], bt.HardwareVolumeActive())
+	p.applyVolume(p.pcm[len(p.pcm)-frames*2:], bt.HardwareVolumeActive(), bt.ConfirmedMute())
 	block := p.enc.FrameLen() * 2
 	off := 0
 	if p.perPacket {
@@ -286,10 +285,10 @@ func (p *pipeline) setVolume(level uint8, muted bool) {
 }
 
 // applyVolume runs under p.mu on interleaved stereo PCM.
-func (p *pipeline) applyVolume(pcm []float32, hardware bool) {
+func (p *pipeline) applyVolume(pcm []float32, hardware, confirmedMute bool) {
 	level := p.volume.Load()
-	if level >= 128 && hardware && p.fastMute.Load() && bt.ConfirmedMute() {
-		// Opt-in: keep the sink buffer warm only after remote zero was confirmed.
+	if level >= 128 && hardware && confirmedMute {
+		// Keep audio flowing for immediate unmute only after the headset confirms zero.
 		p.softwareVolume = false
 		return
 	}

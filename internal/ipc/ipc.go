@@ -17,7 +17,6 @@ import (
 
 // EngineConfig is the first line the tray writes to the engine.
 type EngineConfig struct {
-	FastMute        bool                 `json:"fastMute,omitempty"`
 	BudsCommands    buds.ControlCommands `json:"budsCommands,omitzero"`
 	Codec           string               `json:"codec"` // "aac" | "ssc"
 	Headphones      string               `json:"headphones,omitempty"`

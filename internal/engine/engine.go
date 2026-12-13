@@ -104,7 +104,6 @@ func Run(in io.Reader, stdout *os.File) int {
 	logf("engine start %s: codec=%s uhq=%v bitrate aac=%d ssc=%d maxmtu=%v headphones=%q mouse=%q adapter=%04X:%04X debug=%v lang=%s",
 		ipc.Version, e.cfg.Codec, e.cfg.SSCUHQ, e.cfg.AACBitrate, e.cfg.SSCBitrate, e.cfg.MaxMTU, e.cfg.Headphones, e.cfg.Mouse,
 		e.cfg.VID, e.cfg.PID, e.cfg.Debug, i18n.Lang())
-	e.pipe.fastMute.Store(e.cfg.FastMute)
 	e.setVolume(e.cfg.Volume, e.cfg.HeadphonesMuted)
 	e.target = e.cfg.Headphones
 	if c := e.cfg.Carry; c != nil {
@@ -159,8 +158,6 @@ func (e *engine) commands(r *ipc.Reader) {
 			if e.scanning.CompareAndSwap(false, true) {
 				go e.scan()
 			}
-		case "fastMute":
-			e.pipe.fastMute.Store(c.On)
 		case "volume":
 			e.setVolume(c.Volume, c.On)
 		case ipc.CommandEqualizer:

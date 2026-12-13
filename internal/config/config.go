@@ -63,7 +63,6 @@ type Settings struct {
 	VID                uint16 `json:"vid,omitempty"`
 	PID                uint16 `json:"pid,omitempty"`
 	HeadphonesVolume   *uint8 `json:"headphonesVolume,omitempty"`
-	FastMute           bool   `json:"fastMute,omitempty"`
 	HeadphonesMuted    bool   `json:"headphonesMuted,omitempty"`
 	WindowsTestSigning bool   `json:"windowsTestSigning,omitempty"`
 	// NativeA2DPAddress and NativeRenderBound record how to restore stock A2DP.
