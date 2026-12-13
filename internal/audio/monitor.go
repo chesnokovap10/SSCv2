@@ -58,7 +58,6 @@ type watchedVol struct {
 var (
 	monMu  sync.Mutex
 	curMon *monitor
-	monSeq atomic.Uint64
 )
 
 func (m *monitor) post(e monEvent) {

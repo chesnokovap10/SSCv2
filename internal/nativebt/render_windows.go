@@ -129,6 +129,14 @@ func (r *renderPCM) fillBlock(ctx context.Context, pcm []float32, raw []int16) e
 	if r.trimSource != nil {
 		now := time.Now()
 		period := time.Second * time.Duration(frameBytes) / (48000 * 4)
+		if !r.lastFill.IsZero() && now.Sub(r.lastFill) > 50*time.Millisecond {
+			// The helper may have no new data. Size alone cannot age out a partial frame.
+			r.head = (r.head + r.queued) % len(r.buffer)
+			r.queued, r.shortRun = 0, 0
+			r.previousPCM, r.playing = false, false
+			r.primingSince = time.Time{}
+			r.reserveBytes = renderReserveStep
+		}
 		if !r.lastFill.IsZero() && now.Sub(r.lastFill) >= period+period/2 {
 			target := frameBytes + r.reserveBytes
 			fresh := r.trimSource(target)

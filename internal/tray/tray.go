@@ -71,7 +71,7 @@ type Tray struct {
 	pulseStarted time.Time
 	tip          string
 	created      uint32 // TaskbarCreated message id
-	ready        chan struct{}
+	Ready        func() // window and icon are available
 }
 
 const callbackMsg = wmApp + 1
@@ -86,9 +86,6 @@ func (t *Tray) Run(initial Color, tip string) error {
 	current = t
 	t.icons = map[trayIconKey]uintptr{}
 	t.color, t.tip = initial, tip
-	if t.ready == nil {
-		t.ready = make(chan struct{})
-	}
 
 	hinst, _, _ := pGetModuleHandleW.Call(0)
 	cls, _ := windows.UTF16PtrFromString("SSCv2TrayWindow")
@@ -116,7 +113,9 @@ func (t *Tray) Run(initial Color, tip string) error {
 		}
 	}
 	t.addIcon()
-	close(t.ready)
+	if t.Ready != nil {
+		t.Ready()
+	}
 	if t.VolumeKey != nil {
 		hook, _, err := setWindowsHook.Call(13, volumeHookCallback, hinst, 0) // WH_KEYBOARD_LL
 		if hook != 0 {

@@ -22,7 +22,7 @@ type Encoder interface {
 }
 
 // pipeline: captured float32 -> stereo downmix (clipped to -1..1) -> encoder ->
-// MTU-sized RTP payloads -> bt.SendMedia. Called on the capture thread.
+// MTU-sized RTP payloads -> bt.SendMedia. Runs on the encoding thread.
 type pipeline struct {
 	generation     atomic.Uint64
 	pcmAt          time.Time
@@ -31,7 +31,7 @@ type pipeline struct {
 	maxRaw         int
 	ts             uint32
 	pcm            []float32 // pending stereo samples (residual between callbacks)
-	stereo         []float32
+	fastMute       atomic.Bool
 	accum          []byte
 	active         atomic.Bool
 	errors         chan error // first failure of the current encoder
@@ -104,6 +104,10 @@ func (p *pipeline) onCapture(s []float32, frames, ch, rate int, discontinuity bo
 	if p.enc == nil || p.generation.Load() != generation {
 		return
 	}
+	// Do not carry pre-pause samples or timestamps into a resumed stream.
+	if len(p.pcm) > 0 && captured.Sub(p.sampleTime(len(p.pcm), rate)) > 40*time.Millisecond {
+		discontinuity = true
+	}
 	if discontinuity {
 		// The residual belongs to the stream before the capture gap.
 		p.pcm = p.pcm[:0]
@@ -158,6 +162,9 @@ func (p *pipeline) onCapture(s []float32, frames, ch, rate int, discontinuity bo
 		p.peak.Store(math.Float32bits(peak))
 	}
 
+	// Apply volume to the incoming block before joining it to a partial
+	// codec frame. A later unmute cannot expose samples captured during mute.
+	p.applyVolume(p.pcm[len(p.pcm)-frames*2:], bt.HardwareVolumeActive())
 	block := p.enc.FrameLen() * 2
 	off := 0
 	if p.perPacket {
@@ -281,6 +288,11 @@ func (p *pipeline) setVolume(level uint8, muted bool) {
 // applyVolume runs under p.mu on interleaved stereo PCM.
 func (p *pipeline) applyVolume(pcm []float32, hardware bool) {
 	level := p.volume.Load()
+	if level >= 128 && hardware && p.fastMute.Load() && bt.ConfirmedMute() {
+		// Opt-in: keep the sink buffer warm only after remote zero was confirmed.
+		p.softwareVolume = false
+		return
+	}
 	if level == 0 || level >= 128 {
 		clear(pcm)
 		p.softwareVolume, p.softwareGain = true, 0
@@ -311,8 +323,10 @@ func (p *pipeline) applyVolume(pcm []float32, hardware bool) {
 }
 
 func (p *pipeline) encode(pcm []float32) ([]byte, error) {
-	p.applyVolume(pcm, bt.HardwareVolumeActive())
-	return p.enc.Encode(pcm)
+	start := time.Now()
+	out, err := p.enc.Encode(pcm)
+	encodeTime.Observe(time.Since(start))
+	return out, err
 }
 
 // encodePerPacket: one frame per packet, the RTP timestamp counts packets.

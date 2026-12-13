@@ -463,7 +463,7 @@ func Switch(id USBID, enable bool, variant string, logf func(string, ...any)) (R
 	// a global rescan. Keep the scan as recovery if the child is missing.
 	if !enable && variant != "remove" && st.InstanceID != "" && Detect(id).Mode != BthUSB {
 		if _, scanErr := run(30*time.Second, "pnputil.exe", "/scan-devices"); scanErr != nil {
-			return Result{Changed: true}, fmt.Errorf("Bluetooth readiness rescan: %w", scanErr)
+			return Result{Changed: true}, fmt.Errorf("rescan for Bluetooth readiness: %w", scanErr)
 		}
 	}
 	// Let PnP settle and confirm.

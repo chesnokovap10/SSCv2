@@ -117,7 +117,7 @@ func TestMenuAACNoMaxMTU(t *testing.T) {
 func sscOffered(a *App) []int {
 	var out []int
 	for _, it := range a.menu() {
-		if it.Sub != nil && len(it.Sub) > 0 && it.Sub[0].ID == idBitrateBase {
+		if len(it.Sub) > 0 && it.Sub[0].ID == idBitrateBase {
 			for _, b := range it.Sub {
 				out = append(out, b.ID-idBitrateBase)
 			}

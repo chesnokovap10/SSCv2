@@ -17,6 +17,7 @@ type nativeProcess struct {
 	ipc.NativeStream
 	started          chan struct{}
 	sourcePCM        bool
+	sinkDelay        uint32
 	ready            bool
 	activeKbps       int
 	volume           ipc.NativeVolume
@@ -100,6 +101,7 @@ func (a *App) requestNativeCodec(p *nativeProcess, mode config.Mode) (bool, erro
 		close(p.started)
 	}
 	p.sourcePCM = false
+	p.sinkDelay = 0
 	p.NativeStream, p.ready, p.started = stream, false, started
 	a.mu.Unlock()
 	go a.watchNativeStartup(p, started)
@@ -137,6 +139,11 @@ func (a *App) onNativeEvent(p *nativeProcess, event ipc.Event) {
 		headphones = nil
 	}
 	switch event.Ev {
+	case ipc.EventNativeDelay:
+		if event.Native != nil && *event.Native == stream && event.Status != nil {
+			p.sinkDelay = event.Status.SinkDelay100us
+		}
+		a.mu.Unlock()
 	case ipc.EventNativeCaps:
 		if event.Status != nil {
 			p.uhqSupported = event.Status.SSCUHQSupported
@@ -161,6 +168,7 @@ func (a *App) onNativeEvent(p *nativeProcess, event ipc.Event) {
 			return
 		}
 		p.ready = true
+		a.keepNativeVolumeLocked(p)
 		p.activeKbps = event.BitrateKbps
 		if p.activeKbps == 0 {
 			p.activeKbps = stream.BitrateKbps
@@ -175,6 +183,9 @@ func (a *App) onNativeEvent(p *nativeProcess, event ipc.Event) {
 	case ipc.EventNativeVolume:
 		if event.NativeVolume != nil {
 			p.volume = *event.NativeVolume
+			if p.ready {
+				a.keepNativeVolumeLocked(p)
+			}
 		}
 		a.mu.Unlock()
 	case ipc.EventNativeBattery:
@@ -210,6 +221,13 @@ func (a *App) onNativeEvent(p *nativeProcess, event ipc.Event) {
 func (a *App) stopNativeWorker() {
 	a.mu.Lock()
 	p := a.native
+	if p != nil && p.ready {
+		// A slider write queued behind this stop will never reach WaveRT.
+		if u := p.volumePending; u != nil && u.Endpoint == p.volume.Endpoint {
+			p.volume = *u
+		}
+		a.keepNativeVolumeLocked(p)
+	}
 	a.native = nil
 	a.nativeWaiting = nil
 	a.mu.Unlock()
@@ -249,4 +267,22 @@ func (a *App) waitForNativeHeadphones(p *nativeProcess) {
 		}
 		<-ticker.C
 	}
+}
+
+// Keep the original route snapshot for startup rollback. Once streaming,
+// restore the latest WaveRT level and mute on the selected stereo endpoint.
+func (a *App) keepNativeVolumeLocked(p *nativeProcess) {
+	v := p.volume
+	if v.Endpoint == "" || a.s.NativeA2DPAddress == "" || !strings.EqualFold(a.s.NativeA2DPAddress, p.deviceAddress) {
+		return
+	}
+	level := min(v.Level, 127)
+	current := config.StereoVolume{Level: float32(level) / 127, Muted: v.Muted}
+	if old := a.s.NativeStereoVolume; old != nil && *old == current && a.volumeLocked() == level && a.s.HeadphonesMuted == v.Muted {
+		return
+	}
+	a.s.NativeStereoVolume = &current
+	a.s.HeadphonesVolume = &level
+	a.s.HeadphonesMuted = v.Muted
+	a.scheduleVolumeSaveLocked()
 }

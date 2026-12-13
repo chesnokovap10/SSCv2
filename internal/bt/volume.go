@@ -24,6 +24,7 @@ func errFromStatus(st uint8) error {
 // dozens of values per second; only the latest wanted value is kept and it
 // is sent when the previous SET_ABSOLUTE_VOLUME is answered (or after 1 s).
 type volPump struct {
+	zeroConfirmed atomic.Bool
 	desired       atomic.Int32 // -1 = none
 	remote        atomic.Uint32
 	kick          atomic.Bool
@@ -41,6 +42,7 @@ type volPump struct {
 }
 
 func (v *volPump) reset() {
+	v.zeroConfirmed.Store(false)
 	v.hardwareAfter.Store(0)
 	v.inFlight = false
 	v.sent = -1
@@ -58,6 +60,7 @@ func matchesVolume(actual uint8, want int) bool {
 }
 
 func (v *volPump) accept(actual uint8) bool {
+	v.zeroConfirmed.Store(actual == 0 && v.sent == 0)
 	if !matchesVolume(actual, v.sent) {
 		v.hardwareAfter.Store(0)
 		return false
@@ -132,6 +135,9 @@ func SetVolume(vol uint8) bool {
 		vol = 127
 	}
 	s := stack
+	if vol != 0 {
+		s.vol.zeroConfirmed.Store(false)
+	}
 	s.vol.desired.Store(int32(vol))
 	s.vol.remote.Store(uint32(vol))
 	if !s.loopRunning.Load() {
@@ -144,6 +150,11 @@ func SetVolume(vol uint8) bool {
 		})
 	}
 	return s.avrcpUp.Load()
+}
+
+// ConfirmedMute is valid only for the current AVRCP session.
+func ConfirmedMute() bool {
+	return stack.avrcpUp.Load() && stack.vol.desired.Load() == 0 && stack.vol.zeroConfirmed.Load()
 }
 
 // Volume is the last known headphone volume (0..127).

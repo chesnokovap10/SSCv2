@@ -70,6 +70,7 @@ func sendSSCLive(media io.Writer, mode config.Mode, kbps int, fill func([]float3
 	var pacer packetPacer
 	frameDuration := time.Second * time.Duration(ssc.FrameLen) / time.Duration(rate)
 	for count := uint32(0); ; count++ {
+		pacer.wait(frameDuration)
 		if err := fill(pcm); err != nil {
 			return err
 		}
@@ -84,7 +85,6 @@ func sendSSCLive(media io.Writer, mode config.Mode, kbps int, fill func([]float3
 		binary.BigEndian.PutUint16(packet[2:4], uint16(count))
 		binary.BigEndian.PutUint32(packet[4:8], count+1)
 		packet = append(packet[:12], frame...)
-		pacer.wait(frameDuration)
 		n, err := media.Write(packet)
 		if errors.Is(err, errExpiredMedia) {
 			continue
@@ -126,6 +126,9 @@ func sendAAC(media io.Writer, out io.Writer, kbps, samples int, source string, p
 		defer func() { fmt.Fprintf(out, "Sent %d AAC RTP packets (%s)\n", timestamp/uint64(encoder.FrameLen), source) }()
 	}
 	for offset := 0; samples == 0 || offset < samples; offset += encoder.FrameLen {
+		if pace {
+			pacer.wait(frameDuration)
+		}
 		if err := fill(pcm, offset); err != nil {
 			return err
 		}
@@ -142,9 +145,6 @@ func sendAAC(media io.Writer, out io.Writer, kbps, samples int, source string, p
 		binary.BigEndian.PutUint16(packet[2:4], sequence)
 		binary.BigEndian.PutUint32(packet[4:8], uint32(timestamp))
 		copy(packet[12:], payload)
-		if pace {
-			pacer.wait(frameDuration)
-		}
 		size := 12 + len(payload)
 		n, err := media.Write(packet[:size])
 		if errors.Is(err, errExpiredMedia) {

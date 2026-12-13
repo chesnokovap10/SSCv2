@@ -80,9 +80,9 @@ func logf(f string, a ...any) { logx.Printf(f, a...) }
 // Run starts the tray. Returns the process exit code.
 func Run() int {
 	logx.Open(config.LogDir(), "tray.log", "tray")
-	s, err := config.Load()
-	if err != nil {
-		logf("settings: %v", err)
+	s, loadErr := config.Load()
+	if loadErr != nil {
+		logf("settings: %v", loadErr)
 	}
 	i18n.Set(s.Lang)
 	if installOrUpdate() {
@@ -114,8 +114,13 @@ func Run() int {
 			return false
 		}
 	}, VolumeKey: a.volumeKey, Volume: a.sliderVolume, SetVolume: a.setSliderVolume, ToggleMute: func() { a.adjustVolume(idVolMute) }}
-	go a.startup()
-	go a.serveCtl()
+	a.t.Ready = func() {
+		if loadErr != nil {
+			a.t.Balloon("SSCv2", T("Не удалось прочитать settings.json. Запись отключена до исправления файла и перезапуска.", "Cannot read settings.json. Saving disabled until the file is repaired and SSCv2 restarted."), 2)
+		}
+		go a.startup()
+		go a.serveCtl()
+	}
 	if err := a.t.Run(tray.Gray, "SSCv2"); err != nil {
 		logf("tray: %v", err)
 		return 1

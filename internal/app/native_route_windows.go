@@ -69,7 +69,7 @@ func (a *App) openNativePlaybackLocked(mode config.Mode) error {
 		}
 		if output == "" {
 			if time.Now().After(deadline) {
-				return errors.New("Buds WaveRT output is unavailable")
+				return errors.New("missing Buds WaveRT output")
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -99,13 +99,20 @@ func (a *App) openNativePlaybackLocked(mode config.Mode) error {
 	if err := audio.SetRenderVisible(output, true); err != nil {
 		return err
 	}
-	if !existingRender {
+	if !existingRender || stereoVolume != nil {
 		// A freshly installed WaveRT endpoint can start at 100%.
 		a.mu.Lock()
 		level, muted := float32(a.volumeLocked())/127, a.s.HeadphonesMuted
 		a.mu.Unlock()
-		if stereoVolume != nil && stereoVolume.Level < 0.99 {
-			level, muted = stereoVolume.Level, stereoVolume.Muted
+		if stereoVolume != nil {
+			muted = stereoVolume.Muted
+			if stereoVolume.Level < 0.99 {
+				level = stereoVolume.Level
+			} else if existingRender {
+				if existing, _, err := audio.EndpointVolume(output); err == nil {
+					level = existing
+				}
+			}
 		}
 		if err := audio.SetEndpointVolume(output, level, muted); err != nil {
 			return err

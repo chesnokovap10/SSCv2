@@ -131,6 +131,7 @@ func (a *App) startWinUSBEngineLocked() error {
 		PID:             a.adapter.ID.PID,
 		Volume:          a.volumeLocked(),
 		HeadphonesMuted: a.s.HeadphonesMuted,
+		FastMute:        a.s.FastMute,
 		Debug:           a.s.Debug,
 		Lang:            i18n.Lang(),
 		MaxMTU:          a.s.MaxMTU,
@@ -139,6 +140,14 @@ func (a *App) startWinUSBEngineLocked() error {
 		TryUHQ:          a.mode == config.ModeSSCUHQ && a.s.AllBitrates,
 		SSCCap:          a.s.SSCCap,
 		Carry:           a.carry,
+	}
+	if cfg.VID == 0 || cfg.PID == 0 {
+		cfg.VID, cfg.PID = a.s.VID, a.s.PID
+	}
+	if cfg.VID == 0 || cfg.PID == 0 {
+		a.mu.Unlock()
+		a.releaseWinUSBCarryLocked()
+		return fmt.Errorf("missing adapter ID")
 	}
 	a.carry = nil
 	cfg.AACBitrate = a.winUSBBitrate(config.ModeAAC)

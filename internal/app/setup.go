@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -51,7 +50,9 @@ func installOrUpdate() bool {
 	// it keeps the chosen codec so the new version resumes it.
 	if out, err := Ctl([]string{"quit", "keep"}); err == nil {
 		if out != "ok" {
-			stopLegacyTray() // a version without "quit"
+			// No safe ownership proof for a legacy process without quit support.
+			tray.Warn("SSCv2", T("Закройте предыдущую версию SSCv2 через меню трея и повторите обновление.", "Exit the previous SSCv2 version from the tray and retry the update."))
+			return true
 		}
 		stopped := false
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
@@ -105,38 +106,6 @@ func installedVersion() string {
 		}
 	}
 	return ""
-}
-
-// stopLegacyTray closes a running tray of a version that has no "quit"
-// command: codec off through its control pipe (Bluetooth back to Windows),
-// then the process is ended; the saved codec is put back afterwards.
-func stopLegacyTray() {
-	saved, _ := config.Load()
-	logf("setup: stopping an older tray (saved mode %s)", saved.Mode)
-	if _, err := Ctl([]string{"mode", "off"}); err == nil {
-		for i := 0; i < 240; i++ {
-			out, err := Ctl([]string{"status"})
-			if err != nil {
-				break
-			}
-			var st struct {
-				Mode config.Mode `json:"mode"`
-				Busy string      `json:"busy"`
-			}
-			if json.Unmarshal([]byte(out), &st) == nil && st.Mode == config.ModeOff && st.Busy == "" {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-	}
-	kill := exec.Command("taskkill.exe", "/F", "/IM", "ssc.exe", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()))
-	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	out, err := kill.CombinedOutput()
-	logf("setup: taskkill: %v %s", err, strings.TrimSpace(string(out)))
-	if s, err := config.Load(); err == nil && saved.Mode != config.ModeOff {
-		s.Mode = saved.Mode
-		_ = config.Save(s)
-	}
 }
 
 // uninstall removes the program: gives Bluetooth back to Windows, removes

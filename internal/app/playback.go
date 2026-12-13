@@ -300,6 +300,9 @@ func (a *App) stopWinUSBEngineLocked(keep bool) {
 	}
 
 	forced := eng.stop(15*time.Second, keep)
+	if eng.lastStatus != nil {
+		st = *eng.lastStatus
+	}
 	if !keep && (forced || eng.waitErr != nil) {
 		a.restoreWinUSBAudio(st)
 	}

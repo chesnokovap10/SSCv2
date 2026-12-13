@@ -17,6 +17,7 @@ import (
 
 // EngineConfig is the first line the tray writes to the engine.
 type EngineConfig struct {
+	FastMute        bool                 `json:"fastMute,omitempty"`
 	BudsCommands    buds.ControlCommands `json:"budsCommands,omitzero"`
 	Codec           string               `json:"codec"` // "aac" | "ssc"
 	Headphones      string               `json:"headphones,omitempty"`
@@ -125,6 +126,7 @@ type Found struct {
 
 // EngineStatus is a full snapshot sent whenever something changes.
 type EngineStatus struct {
+	SinkDelay100us    uint32 `json:"sinkDelay100us,omitempty"`
 	MuteEndpoint      string `json:"muteEndpoint,omitempty"`
 	Phase             string `json:"phase"` // firmware|starting|connecting|streaming|waiting|idle|error|stopped
 	Message           string `json:"message,omitempty"`
@@ -168,6 +170,7 @@ type EventKind string
 const (
 	EventStatus         EventKind = "status"
 	EventNativePCM      EventKind = "nativePCM"
+	EventNativeDelay    EventKind = "nativeDelay"
 	EventNativeReady    EventKind = "nativeReady"
 	EventNativeLog      EventKind = "nativeLog"
 	EventNativeError    EventKind = "nativeError"

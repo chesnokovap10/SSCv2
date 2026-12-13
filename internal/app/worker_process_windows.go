@@ -23,7 +23,8 @@ type workerProcess struct {
 	stdout        *os.File
 	in            *ipc.Writer
 	done          chan struct{}
-	waitErr       error // read after done is closed
+	lastStatus    *ipc.EngineStatus // final snapshot, read only after done
+	waitErr       error             // read after done is closed
 	stopReq       atomic.Bool
 	volumeMu      sync.Mutex
 	volumePending *ipc.Command
@@ -88,6 +89,9 @@ func (p *workerProcess) watch(onEvent func(ipc.Event), onExit func(error)) {
 					_ = p.process.Kill()
 				}
 				break
+			}
+			if event.Ev == ipc.EventStatus && event.Status != nil {
+				p.lastStatus = event.Status
 			}
 			onEvent(event)
 		}

@@ -89,10 +89,67 @@ func Debug() bool { return debugOn.Load() }
 
 func now() string { return time.Now().Format("2006-01-02 15:04:05.000") }
 
+type entry struct{ at, kind, msg string }
+type spool struct {
+	lines   chan entry
+	dropped atomic.Uint64
+	done    chan struct{}
+	gate    sync.RWMutex
+	stopped bool
+}
+
+var active atomic.Pointer[spool]
+
+// Async is for the streaming process only. The service uses synchronous
+// Capture and must not lose log entries in helper responses.
+func Async() func() {
+	a := &spool{lines: make(chan entry, 1024), done: make(chan struct{})}
+	if !active.CompareAndSwap(nil, a) {
+		return func() {}
+	}
+	go func() {
+		defer close(a.done)
+		for line := range a.lines {
+			writeNow(line)
+			if count := a.dropped.Swap(0); count > 0 {
+				writeNow(entry{now(), "", fmt.Sprintf("log queue full: dropped %d lines", count)})
+			}
+		}
+	}()
+	return func() {
+		if !active.CompareAndSwap(a, nil) {
+			return
+		}
+		a.gate.Lock()
+		a.stopped = true
+		close(a.lines)
+		a.gate.Unlock()
+		<-a.done
+	}
+}
+
 func write(kind, msg string) {
+	e := entry{now(), kind, msg}
+	if a := active.Load(); a != nil {
+		a.gate.RLock()
+		if !a.stopped {
+			select {
+			case a.lines <- e:
+			default:
+				a.dropped.Add(1)
+			}
+			a.gate.RUnlock()
+			return
+		}
+		a.gate.RUnlock()
+	}
+	writeNow(e)
+}
+
+func writeNow(e entry) {
 	mu.Lock()
 	defer mu.Unlock()
-	line := now() + " [" + tag + "]" + kind + " " + msg + "\n"
+	line := e.at + " [" + tag + "]" + e.kind + " " + e.msg + "\n"
 	_, _ = io.WriteString(out, line)
 	if dbgFile != nil {
 		_, _ = io.WriteString(dbgFile, line)

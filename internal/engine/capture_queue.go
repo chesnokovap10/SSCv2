@@ -1,9 +1,14 @@
 package engine
 
 import (
+	"sscv2/internal/realtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var captureGaps, captureOld, captureFull atomic.Uint32
+var captureAge, encodeTime realtime.Histogram
 
 type captureBlock struct {
 	samples              []float32
@@ -25,12 +30,17 @@ func newCaptureQueue(consume func(*captureBlock)) *captureQueue {
 	q.pool.New = func() any { return &captureBlock{} }
 	go func() {
 		defer close(q.done)
+		defer realtime.Audio("encoder")()
 		var last uint64
 		for b := range q.blocks {
-			if time.Since(b.at) <= 40*time.Millisecond {
+			age := time.Since(b.at)
+			captureAge.Observe(age)
+			if age <= 40*time.Millisecond {
 				b.gap = b.gap || b.sequence != last+1
 				consume(b)
 				last = b.sequence
+			} else {
+				captureOld.Add(1)
 			}
 			q.pool.Put(b)
 		}
@@ -39,6 +49,9 @@ func newCaptureQueue(consume func(*captureBlock)) *captureQueue {
 }
 func (q *captureQueue) push(samples []float32, frames int, gap bool, at time.Time, generation uint64) {
 	q.sequence++
+	if gap {
+		captureGaps.Add(1)
+	}
 	b := q.pool.Get().(*captureBlock)
 	b.samples = append(b.samples[:0], samples...)
 	b.frames, b.gap, b.at, b.generation, b.sequence = frames, gap, at, generation, q.sequence
@@ -50,6 +63,7 @@ func (q *captureQueue) push(samples []float32, frames int, gap bool, at time.Tim
 	// There is one producer; after dropping an old block a slot is guaranteed.
 	select {
 	case old := <-q.blocks:
+		captureFull.Add(1)
 		q.pool.Put(old)
 	default:
 	}

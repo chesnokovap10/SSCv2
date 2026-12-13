@@ -164,6 +164,9 @@ func (s *stackT) onPacket(src int, ptype uint8, channel uint16, p []byte, cp *C.
 		s.logf("bt: headphones link down (0x%02X %s)", reason, hciErr(reason))
 		s.clearBudsStatus()
 		s.aclHandle.Store(0xFFFF)
+		s.cancelStreamWaits(ErrNotReady)
+		sig(s.releaseCh, ErrNotReady)
+		s.delay.Store(0)
 		s.vol.hardwareAfter.Store(0)
 		if s.connected.Load() || s.streaming.Load() {
 			s.streaming.Store(false)
@@ -186,8 +189,23 @@ func (s *stackT) onPacket(src int, ptype uint8, channel uint16, p []byte, cp *C.
 }
 
 func (s *stackT) onA2DP(cp *C.uint8_t, p []byte) {
-	switch uint8(C.hci_event_a2dp_meta_get_subevent_code(cp)) {
+	if len(p) < 5 {
+		return
+	}
+	kind := uint8(C.hci_event_a2dp_meta_get_subevent_code(cp))
+	// BTstack A2DP subevents share a little-endian CID at offset 3.
+	// A previous connection may finish releasing after a reconnect.
+	cid := uint16(p[3]) | uint16(p[4])<<8
+	if kind != C.A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED && s.a2dpCid != 0 && cid != s.a2dpCid {
+		return
+	}
+	switch kind {
+	case C.A2DP_SUBEVENT_SIGNALING_DELAY_REPORT:
+		if len(p) >= 8 && uint16(C.a2dp_subevent_signaling_delay_report_get_a2dp_cid(cp)) == s.a2dpCid {
+			s.delay.Store(uint32(C.a2dp_subevent_signaling_delay_report_get_delay_100us(cp)))
+		}
 	case C.A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED:
+		s.delay.Store(0)
 		st := uint8(C.a2dp_subevent_signaling_connection_established_get_status(cp))
 		s.a2dpCid = uint16(C.a2dp_subevent_signaling_connection_established_get_a2dp_cid(cp))
 		if st != 0 {
@@ -299,9 +317,11 @@ func (s *stackT) onA2DP(cp *C.uint8_t, p []byte) {
 		s.streamCh = nil
 
 	case C.A2DP_SUBEVENT_STREAM_STARTED:
+		s.lastSend = time.Time{}
 		s.logf("bt: streaming started")
 		s.streaming.Store(true)
 		sig(s.startCh, nil)
+		s.startCh = nil
 		C.a2dp_source_stream_endpoint_request_can_send_now(C.uint16_t(s.a2dpCid), C.uint8_t(s.localSeid))
 
 	case C.A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
@@ -312,6 +332,8 @@ func (s *stackT) onA2DP(cp *C.uint8_t, p []byte) {
 		s.streaming.Store(false)
 
 	case C.A2DP_SUBEVENT_STREAM_RELEASED:
+		s.delay.Store(0)
+		s.cancelStreamWaits(ErrNotReady)
 		s.logf("bt: stream released")
 		s.streaming.Store(false)
 		s.resetMedia()
@@ -322,6 +344,8 @@ func (s *stackT) onA2DP(cp *C.uint8_t, p []byte) {
 		}
 
 	case C.A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+		s.delay.Store(0)
+		s.cancelStreamWaits(ErrNotReady)
 		s.logf("bt: A2DP signalling released")
 		s.clearBudsStatus()
 		wasUp := s.connected.Load() || s.streaming.Load()
@@ -350,8 +374,7 @@ func (s *stackT) onA2DP(cp *C.uint8_t, p []byte) {
 	case C.A2DP_SUBEVENT_COMMAND_REJECTED:
 		s.logf("bt: A2DP command rejected")
 		sig(s.releaseCh, errRejected)
-		sig(s.streamCh, errRejected)
-		sig(s.startCh, errRejected)
+		s.cancelStreamWaits(errRejected)
 	}
 }
 
@@ -368,6 +391,7 @@ func (s *stackT) onAVRCP(cp *C.uint8_t, p []byte) {
 			return
 		}
 		s.avrcpCid = cid
+		lastPlayStatus.Store(0)
 		s.avrcpUp.Store(true)
 		s.vol.reset()
 		C.ssc_timer_set(timerVolReady, 5000)
@@ -385,6 +409,9 @@ func (s *stackT) onAVRCP(cp *C.uint8_t, p []byte) {
 
 	case C.AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED:
 		v := uint8(C.avrcp_subevent_notification_volume_changed_get_absolute_volume(cp))
+		if v != 0 {
+			s.vol.zeroConfirmed.Store(false)
+		}
 		switch {
 		case !s.vol.ready:
 			// the headphones' own level before ours was applied: ignore
@@ -452,4 +479,10 @@ func (s *stackT) onAVRCP(cp *C.uint8_t, p []byte) {
 		}
 		s.vol.pump(s)
 	}
+}
+
+func (s *stackT) cancelStreamWaits(err error) {
+	sig(s.streamCh, err)
+	sig(s.startCh, err)
+	s.streamCh, s.startCh = nil, nil
 }

@@ -258,16 +258,20 @@ func SetEndpointVolume(id string, level float32, muted bool) error {
 		return err
 	}
 	defer release(vol)
+	if muted {
+		if err := hr(vcall(vol, 14, 1, uintptr(unsafe.Pointer(&trayContext)))); err != nil {
+			return err
+		}
+	}
 	if current, err := getScalar(vol); err != nil || ScalarTo127(current) != ScalarTo127(level) {
 		if err := setScalar(vol, level, &trayContext); err != nil {
 			return err
 		}
 	}
-	var mute uintptr
 	if muted {
-		mute = 1
+		return nil
 	}
-	return hr(vcall(vol, 14, mute, uintptr(unsafe.Pointer(&trayContext))))
+	return hr(vcall(vol, 14, 0, uintptr(unsafe.Pointer(&trayContext))))
 }
 
 // WatchEndpointPCMGain tracks hardware controls that Windows delegates to WaveRT.

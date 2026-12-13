@@ -47,7 +47,7 @@ type engine struct {
 	retarget    chan string
 	changeCodec chan ipc.CodecChange
 	incoming    chan incomingEv
-	disc        chan struct{}
+	disc        <-chan struct{}
 
 	pipe          pipeline
 	cap           *audio.Capture
@@ -63,6 +63,7 @@ func logf(f string, a ...any) { logx.Printf(f, a...) }
 // Run is the engine process entry point. Returns the exit code.
 func Run(in io.Reader, stdout *os.File) int {
 	logx.Open(config.LogDir(), "engine.log", "engine")
+	defer logx.Async()()
 	// The JSON protocol uses a duplicate of stdout; the C runtime's stdout
 	// (BTstack printf) is pointed at a log file.
 	var out io.Writer = stdout
@@ -82,7 +83,7 @@ func Run(in io.Reader, stdout *os.File) int {
 		retarget:    make(chan string, 4),
 		changeCodec: make(chan ipc.CodecChange, 1),
 		incoming:    make(chan incomingEv, 8),
-		disc:        make(chan struct{}, 4),
+		disc:        bt.LinkLost(),
 	}
 	e.st.Volume = -1
 	r := ipc.NewReader(in)
@@ -103,6 +104,7 @@ func Run(in io.Reader, stdout *os.File) int {
 	logf("engine start %s: codec=%s uhq=%v bitrate aac=%d ssc=%d maxmtu=%v headphones=%q mouse=%q adapter=%04X:%04X debug=%v lang=%s",
 		ipc.Version, e.cfg.Codec, e.cfg.SSCUHQ, e.cfg.AACBitrate, e.cfg.SSCBitrate, e.cfg.MaxMTU, e.cfg.Headphones, e.cfg.Mouse,
 		e.cfg.VID, e.cfg.PID, e.cfg.Debug, i18n.Lang())
+	e.pipe.fastMute.Store(e.cfg.FastMute)
 	e.setVolume(e.cfg.Volume, e.cfg.HeadphonesMuted)
 	e.target = e.cfg.Headphones
 	if c := e.cfg.Carry; c != nil {
@@ -157,6 +159,8 @@ func (e *engine) commands(r *ipc.Reader) {
 			if e.scanning.CompareAndSwap(false, true) {
 				go e.scan()
 			}
+		case "fastMute":
+			e.pipe.fastMute.Store(c.On)
 		case "volume":
 			e.setVolume(c.Volume, c.On)
 		case ipc.CommandEqualizer:
@@ -261,6 +265,7 @@ func (e *engine) run() error {
 	e.update(func(s *ipc.EngineStatus) { s.AdapterAddr = bt.LocalAddr().String() })
 	go e.btEvents()
 	go e.ticker()
+	go e.playbackStatus()
 
 	if err := audio.InitCOM(); err != nil {
 		return fmt.Errorf("COM: %w", err)
@@ -787,15 +792,41 @@ var evNames = map[bt.EventKind]string{bt.EvDisconnected: "disconnected", bt.EvVo
 	bt.EvMouse: "mouse", bt.EvAVRCPConnected: "AVRCP connected", bt.EvVolumeApplied: "volume applied",
 	bt.EvACLUp: "ACL up", bt.EvA2DPReady: "A2DP ready", bt.EvMediaKey: "media key", bt.EvStreamReleased: "media channel released"}
 
+func (e *engine) playbackStatus() {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			bt.SetPlaying(bt.Streaming() && e.pipe.activity.LoudWithin(650*time.Millisecond))
+		}
+	}
+}
+
 func (e *engine) btEvents() {
+	keys := make(chan int, 16)
+	go func() {
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case k := <-keys:
+				HandleMediaKey(k)
+			}
+		}
+	}()
+	dispatch := func(k int) {
+		select {
+		case keys <- k:
+		default:
+			logf("media command queue full")
+		}
+	}
 	for ev := range bt.Events() {
 		logx.Dbgf("bt", "event %s %s vol=%d %s", evNames[ev.Kind], ev.Addr, ev.Volume, ev.Mouse)
 		switch ev.Kind {
-		case bt.EvDisconnected, bt.EvStreamReleased:
-			select {
-			case e.disc <- struct{}{}:
-			default:
-			}
 		case bt.EvACLUp, bt.EvA2DPReady:
 			select {
 			case e.incoming <- incomingEv{kind: ev.Kind, addr: ev.Addr.String()}:
@@ -808,7 +839,7 @@ func (e *engine) btEvents() {
 		case bt.EvMouse:
 			e.update(func(s *ipc.EngineStatus) { s.MouseState = ev.Mouse })
 		case bt.EvMediaKey:
-			HandleMediaKey(ev.Media)
+			dispatch(ev.Media)
 		case bt.EvBudsControls:
 			e.update(func(s *ipc.EngineStatus) {
 				if s.Headphones == ev.Addr.String() {
@@ -821,7 +852,7 @@ func (e *engine) btEvents() {
 			e.mu.Unlock()
 			if current && bt.Streaming() && e.pipe.active.Load() {
 				logf("Buds removed: sending media Pause")
-				HandleMediaKey(bt.MediaPause)
+				dispatch(bt.MediaPause)
 			}
 		}
 	}
@@ -846,10 +877,15 @@ func (e *engine) ticker() {
 			logf("CAP rate=%d fs enc=%d kbps peak=%.3f queue=%d fail=%d sent=%d maxframe=%d split=%d",
 				(fr-lastFrames)/2, (eb-lastBytes)*8/2000, e.pipe.takePeak(), q, fails, sent, maxF, over)
 		}
+		if logx.Debug() && bt.Streaming() {
+			logf("audio ms p50/p95/p99/max: gaps=%d pcmOld=%d pcmFull=%d sink100us=%d capture=%s encode=%s %s",
+				captureGaps.Swap(0), captureOld.Swap(0), captureFull.Swap(0), bt.SinkDelay(), captureAge.Snapshot(), encodeTime.Snapshot(), bt.TransportStats())
+		}
 		lastBytes, lastFrames = eb, fr
-		bt.SetPlaying(bt.Streaming() && e.pipe.activity.LoudWithin(3*time.Second))
+
 		e.update(func(s *ipc.EngineStatus) {
 			s.Queue, s.Fails, s.Sent = q, fails, sent
+			s.SinkDelay100us = bt.SinkDelay()
 			s.Volume = int(e.pipe.volume.Load() & 127)
 			s.AVRCP = bt.AVRCPConnected()
 			s.Streaming = bt.Streaming()
@@ -885,13 +921,30 @@ func (e *engine) scan() {
 }
 
 func (e *engine) followDefaultOutput(captureErr error) error {
-	output, err := audio.DefaultRender()
-	if err != nil || output.ID == e.cap.Device.ID {
-		return captureErr
-	}
-	next, err := audio.OpenCapture(output.ID)
-	if err != nil {
-		return errSessionChanged
+	// Even the same endpoint ID needs a fresh client after invalidation.
+	var next *audio.Capture
+	for attempt := 0; attempt < 6; attempt++ {
+		output, err := audio.DefaultRender()
+		if captureErr == nil && (err != nil || output.ID == e.cap.Device.ID) {
+			return nil
+		}
+		if err == nil {
+			next, err = audio.OpenCapture(output.ID)
+			if err == nil {
+				break
+			}
+		}
+		if attempt == 5 {
+			logf("reopen WASAPI: %v", err)
+			return errSessionChanged
+		}
+		select {
+		case <-e.ctx.Done():
+			return e.ctx.Err()
+		case <-e.disc:
+			return errLinkLost
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if next.Format.SampleRate != e.srate {
 		next.Close()
@@ -903,7 +956,11 @@ func (e *engine) followDefaultOutput(captureErr error) error {
 	e.pipe.resetCaptureSource()
 	bt.DiscardQueuedMedia()
 	e.cap = next
-	return e.startAudio()
+	if err := e.startAudio(); err != nil {
+		logf("restart WASAPI: %v", err)
+		return errSessionChanged
+	}
+	return nil
 }
 
 func (e *engine) closeCapture() {
@@ -1003,13 +1060,6 @@ func RestoreAudio(st ipc.EngineStatus) error {
 		}
 	}
 	return nil
-}
-
-func nz(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func (e *engine) selectCodec(change ipc.CodecChange) {

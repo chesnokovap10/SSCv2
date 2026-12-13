@@ -126,6 +126,17 @@ func (p *avdtpSession) streamingCommand(media *signaledMedia, packet []byte) err
 	valid := len(packet) == 3 && packet[2] == 1<<2 // our configured local SEID
 	reply := []byte{packet[0]&0xf0 | 2, signal}
 	switch signal {
+	case delayReport:
+		valid = p.delayEnabled && len(packet) == 5 && packet[2] == 1<<2
+		if !valid {
+			code := byte(0x12) // BAD_ACP_SEID
+			if !p.delayEnabled {
+				code = 0x29
+			} else if len(packet) != 5 {
+				code = 0x11
+			}
+			reply = []byte{packet[0]&0xf0 | 3, signal, code}
+		}
 	case startStream, suspendStream, 0x08, abort:
 		if !valid {
 			reply[0] = packet[0]&0xf0 | 3
@@ -158,6 +169,10 @@ func (p *avdtpSession) streamingCommand(media *signaledMedia, packet []byte) err
 		return nil
 	}
 	switch signal {
+	case delayReport:
+		if p.onDelay != nil {
+			p.onDelay(uint16(packet[3])<<8 | uint16(packet[4]))
+		}
 	case startStream:
 		media.state(false, nil)
 	case suspendStream:

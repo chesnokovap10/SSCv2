@@ -9,8 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"sscv2/internal/i18n"
+	"sscv2/internal/realtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,15 +41,21 @@ var (
 )
 
 type mpkt struct {
-	data   [1024]byte
-	n      int
-	ts     uint32
-	marker bool
-	queued time.Time
+	data     [1024]byte
+	n        int
+	ts       uint32
+	marker   bool
+	queued   time.Time
+	admitted time.Time
 }
 
 type stackT struct {
-	mediaAge atomic.Int64 // maximum packet age in nanoseconds
+	linkLost                                            chan struct{}
+	delay                                               atomic.Uint32
+	expired, late, full, oversize, sendError, lastError atomic.Uint32
+	waitAge, sendAge, sendInterval                      realtime.Histogram
+	lastSend                                            time.Time    // BTstack thread only
+	mediaAge                                            atomic.Int64 // maximum packet age in nanoseconds
 
 	logf   func(string, ...any)
 	keys   KeyStore
@@ -122,11 +128,22 @@ type stackT struct {
 }
 
 var stack = &stackT{
-	logf:   func(string, ...any) {},
-	events: make(chan Event, 64),
+	logf:     func(string, ...any) {},
+	events:   make(chan Event, 64),
+	linkLost: make(chan struct{}, 1),
 }
 
+// Link transitions must survive a full notification queue.
+func LinkLost() <-chan struct{} { return stack.linkLost }
+func SinkDelay() uint32         { return stack.delay.Load() }
 func (s *stackT) emit(e Event) {
+	if e.Kind == EvDisconnected || e.Kind == EvStreamReleased {
+		select {
+		case s.linkLost <- struct{}{}:
+		default:
+		}
+		return
+	}
 	select {
 	case s.events <- e:
 	default:
@@ -248,7 +265,7 @@ func Start(o Options) error {
 }
 
 func (s *stackT) loop(started chan struct{}) {
-	runtime.LockOSThread()
+	defer realtime.Audio("bluetooth")()
 	defer close(s.loopDone)
 	input := make(chan mouseReport, 64)
 	s.mouse.input = input
@@ -519,6 +536,10 @@ func Configure(ctx context.Context, codec Codec, sampleRate uint32, channels uin
 	var rc C.uint8_t
 	var noCodec bool
 	err := s.callSync(func() {
+		if !s.connected.Load() || s.a2dpCid == 0 {
+			sig(ch, ErrNotReady)
+			return
+		}
 		var local, remote uint8
 		switch codec {
 		case CodecAAC:
@@ -559,6 +580,9 @@ func Configure(ctx context.Context, codec Codec, sampleRate uint32, channels uin
 			rc = C.ssc_set_config_ssc(cid, C.uint8_t(local), C.uint8_t(remote), cap)
 		default:
 			rc = C.ssc_set_config_sbc(cid, C.uint8_t(local), C.uint8_t(remote), C.uint16_t(sampleRate), C.uint8_t(channels))
+		}
+		if rc != 0 {
+			s.streamCh = nil
 		}
 	})
 	if err != nil {
@@ -601,8 +625,15 @@ func StartStream(ctx context.Context) error {
 	ch := make(chan error, 1)
 	var rc C.uint8_t
 	if err := s.callSync(func() {
+		if !s.connected.Load() || s.a2dpCid == 0 {
+			sig(ch, ErrNotReady)
+			return
+		}
 		s.startCh = ch
 		rc = C.a2dp_source_start_stream(C.uint16_t(s.a2dpCid), C.uint8_t(s.localSeid))
+		if rc != 0 {
+			s.startCh = nil
+		}
 	}); err != nil {
 		return err
 	}
@@ -730,7 +761,13 @@ func SendMediaFrame(payload []byte, timestamp uint32, fragmentSize int, captured
 	}
 	now := time.Now()
 	s.discardStaleMedia(now.Add(-s.maxMediaAge()))
-	ok := !captured.Before(now.Add(-s.maxMediaAge())) && s.enqueueMediaFrame(payload, timestamp, fragmentSize, captured)
+	stale := captured.Before(now.Add(-s.maxMediaAge()))
+	ok := !stale && s.enqueueMediaFrame(payload, timestamp, fragmentSize, captured)
+	if stale {
+		s.late.Add(1)
+	} else if !ok {
+		s.full.Add(1)
+	}
 	s.mqmu.Unlock()
 	if !ok {
 		s.sendFails.Add(1)
@@ -766,6 +803,7 @@ func (s *stackT) enqueueMediaFrame(payload []byte, ts uint32, fragmentSize int, 
 		slot.n = copy(slot.data[:], payload[:n])
 		slot.ts = ts
 		slot.queued = captured
+		slot.admitted = time.Now()
 		payload = payload[n:]
 		slot.marker = marker && len(payload) == 0
 		s.mqHead = (s.mqHead + 1) % len(s.mq)
@@ -794,6 +832,7 @@ func (s *stackT) discardStaleMedia(cutoff time.Time) {
 			s.mqTail = (s.mqTail + 1) % len(s.mq)
 			s.mqCount--
 			s.sendFails.Add(1)
+			s.expired.Add(1)
 			if s.mqCount == 0 || s.mq[s.mqTail].ts != timestamp {
 				break
 			}
@@ -814,6 +853,7 @@ func (s *stackT) canSendNow() {
 	more := s.mqCount > 0
 	s.mqmu.Unlock()
 	if have {
+		s.waitAge.Observe(time.Since(s.txBuf.admitted))
 		cid, seid := C.uint16_t(s.a2dpCid), C.uint8_t(s.localSeid)
 		max := int(C.a2dp_max_media_payload_size(cid, seid))
 		if max > 0 && s.txBuf.n <= max {
@@ -824,11 +864,20 @@ func (s *stackT) canSendNow() {
 			st := C.a2dp_source_stream_send_media_payload_rtp(cid, seid, mk, C.uint32_t(s.txBuf.ts),
 				(*C.uint8_t)(unsafe.Pointer(&s.txBuf.data[0])), C.uint16_t(s.txBuf.n))
 			if st != 0 {
+				s.sendError.Add(1)
+				s.lastError.Store(uint32(st))
 				s.sendFails.Add(1)
 			} else {
 				s.sentOK.Add(1)
+				now := time.Now()
+				s.sendAge.Observe(now.Sub(s.txBuf.queued))
+				if !s.lastSend.IsZero() {
+					s.sendInterval.Observe(now.Sub(s.lastSend))
+				}
+				s.lastSend = now
 			}
 		} else {
+			s.oversize.Add(1)
 			s.sendFails.Add(1)
 		}
 	}
@@ -855,4 +904,11 @@ func (s *stackT) onTimer(id int) {
 			s.vol.ready = true
 		}
 	}
+}
+
+func TransportStats() string {
+	s := stack
+	return fmt.Sprintf("rtpLate=%d expired=%d admission=%d oversize=%d rejected=%d status=0x%02x wait=%s age=%s interval=%s",
+		s.late.Swap(0), s.expired.Swap(0), s.full.Swap(0), s.oversize.Swap(0), s.sendError.Swap(0), s.lastError.Swap(0),
+		s.waitAge.Snapshot(), s.sendAge.Snapshot(), s.sendInterval.Snapshot())
 }

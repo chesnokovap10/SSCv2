@@ -3,8 +3,8 @@ package audio
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"sscv2/internal/logx"
+	"sscv2/internal/realtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,12 +23,6 @@ const (
 	bufferFlagsSilent   = 0x2
 	waveFormatFloat     = 0x0003
 	waveFormatExt       = 0xFFFE
-)
-
-var (
-	avrt                  = windows.NewLazySystemDLL("avrt.dll")
-	procAvSetMmThreadChar = avrt.NewProc("AvSetMmThreadCharacteristicsW")
-	procAvRevertMmThread  = avrt.NewProc("AvRevertMmThreadCharacteristics")
 )
 
 // waveFormatEx (+ extensible tail)
@@ -189,18 +183,12 @@ func (c *Capture) StartTimed(cb TimedCallback) error {
 func (c *Capture) Errors() <-chan error { return c.errors }
 
 func (c *Capture) loop(cb TimedCallback) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	task := uint32(0)
-	name, _ := windows.UTF16PtrFromString("Audio")
-	h, _, _ := procAvSetMmThreadChar.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&task)))
-	if h != 0 {
-		defer procAvRevertMmThread.Call(h)
-	}
+	defer realtime.Audio("capture")()
 
 	ch := c.Format.Channels
 	var lastPacket time.Time
 	var timeline captureTimeline
+	var nextQPC uint64
 	clock := newCaptureClock()
 	for c.running.Load() {
 		// Check device health at low frequency even if an invalidated endpoint
@@ -256,6 +244,14 @@ func (c *Capture) loop(cb TimedCallback) error {
 			}
 			now := time.Now()
 			discontinuity := timeline.observe(devPos, frames, flags)
+			if flags&4 == 0 && qpc != 0 {
+				if nextQPC != 0 && (qpc > nextQPC+200000 || nextQPC > qpc+200000) {
+					discontinuity = true
+				}
+				nextQPC = qpc + uint64(frames)*10000000/uint64(c.Format.SampleRate)
+			} else {
+				nextQPC = 0
+			}
 			if !lastPacket.IsZero() {
 				gap := now.Sub(lastPacket)
 				if discontinuity || gap >= 80*time.Millisecond {

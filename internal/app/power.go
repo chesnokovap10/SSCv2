@@ -1,5 +1,12 @@
 package app
 
+import (
+	"sscv2/internal/config"
+	"sscv2/internal/driver"
+	"sscv2/internal/mtk"
+	"time"
+)
+
 // onResume invalidates the pre-sleep status immediately. USB/HCI state cannot
 // be trusted across suspend, even if the child process still reports streaming.
 // Only the automatic-resume notification is used: Windows may subsequently
@@ -80,6 +87,38 @@ func (a *App) recoverAfterResume(p *workerProcess) {
 	defer a.setBusy("")
 	// Release the physical output: the headphones may now be in their case.
 	// A fresh engine reinitializes USB, firmware, Bluetooth and WASAPI.
+	id := a.adapterID()
 	a.stopWinUSBEngineLocked(false)
-	a.launchWinUSBLocked()
+	// PnP may briefly remove the adapter after resume. Never substitute
+	// another radio while the selected one is being enumerated.
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		a.mu.Lock()
+		cancelled := a.quitting || !a.mode.Streaming() || a.queuedMode == config.ModeOff
+		a.mu.Unlock()
+		if cancelled {
+			return
+		}
+		st := driver.Detect(id)
+		if st.Mode == driver.WinUSB && mtk.CheckWinUSB(id.VID, id.PID) == nil {
+			a.mu.Lock()
+			a.adapter = st
+			a.mu.Unlock()
+			a.launchWinUSBLocked()
+			return
+		}
+		if time.Now().After(deadline) {
+			logf("resume: adapter %s unavailable, retrying selected mode", id)
+			a.mu.Lock()
+			mode := a.mode
+			a.mu.Unlock()
+			if st.Mode == driver.BthUSB {
+				a.switchModeLocked(mode)
+			} else {
+				a.markStreamStartFailed()
+			}
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }

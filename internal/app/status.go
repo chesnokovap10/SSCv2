@@ -139,6 +139,12 @@ func (a *App) infoText() string {
 	a.mu.Lock()
 	es, mode, s := a.st, a.mode, *a.s
 	engineUp := a.eng != nil
+	var delay uint32
+	if a.native != nil && a.native.ready {
+		delay = a.native.sinkDelay
+	} else if engineUp && es.Streaming {
+		delay = es.SinkDelay100us
+	}
 	a.mu.Unlock()
 
 	var b strings.Builder
@@ -153,6 +159,11 @@ func (a *App) infoText() string {
 		br := policy.Selected(mode, a.s.Bitrate(mode))
 		a.mu.Unlock()
 		w(T("Кодек: %s, битрейт %s", "Codec: %s, bitrate %s"), modeName(mode), bitrateText(br))
+	}
+	if delay != 0 {
+		ms := float64(delay) / 10
+		w(T("    Задержка по отчёту наушников %.1f мс", "    Headset reported delay %.1f ms"), ms)
+		w(T("    Для проверки синхронизации сдвиньте звук в плеере на −%.0f мс и уточните по видео.", "    Try an audio offset of −%.0f ms in the player, then fine-tune against video."), ms)
 	}
 	w("")
 	if st.Mode == driver.NotPresent {

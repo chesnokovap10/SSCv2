@@ -25,17 +25,21 @@ const (
 	startStream        = 0x07
 	suspendStream      = 0x09
 	getAllCapabilities = 0x0c
+	delayReport        = 0x0d
+	delayCategory      = 8
 	getCapabilities    = 0x02
 )
 
 // The transport presents one L2CAP SDU per read or write.
 type avdtpSession struct {
-	endpoints []byte
-	caps      map[byte][]byte
-	released  bool
-	link      io.ReadWriter
-	label     byte
-	ctx       context.Context
+	onDelay      func(uint16)
+	delayEnabled bool
+	endpoints    []byte
+	caps         map[byte][]byte
+	released     bool
+	link         io.ReadWriter
+	label        byte
+	ctx          context.Context
 }
 
 type rejection struct {
@@ -98,6 +102,12 @@ func (p *avdtpSession) command(signal byte, payload ...byte) ([]byte, error) {
 		header := reply[0]
 		packetType, kind := header>>2&3, header&3
 		if kind == 0 {
+			if packetType == 0 && n >= 2 && reply[1]&0x3f == delayReport {
+				if err := p.streamingCommand(nil, reply[:n]); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			// We initiate signaling and have no endpoints to offer to the peer.
 			if packetType <= 1 {
 				signalIndex := 1 + int(packetType)
@@ -168,6 +178,7 @@ func (p *avdtpSession) inspect(out io.Writer, openMedia func() (io.WriteCloser, 
 	if len(endpoints)%2 != 0 {
 		return fmt.Errorf("invalid endpoint list: % x", endpoints)
 	}
+	var supportsDelay [64]bool
 	var selectedSEID byte
 	var selectedCodec []byte
 	selectedRate := stream.BitrateKbps
@@ -213,6 +224,9 @@ func (p *avdtpSession) inspect(out io.Writer, openMedia func() (io.WriteCloser, 
 			}
 			size := int(caps[1])
 			value := caps[2 : 2+size]
+			if caps[0] == delayCategory && size == 0 {
+				supportsDelay[seid] = true
+			}
 			if caps[0] == 7 {
 				if len(value) < 2 {
 					return fmt.Errorf("SEID %d: truncated media codec", seid)
@@ -266,6 +280,7 @@ func (p *avdtpSession) inspect(out io.Writer, openMedia func() (io.WriteCloser, 
 		}
 		fmt.Fprintf(out, "trying SSC UHQ on SEID %d without advertised support\n", selectedSEID)
 	}
+	p.delayEnabled = p.onDelay != nil && supportsDelay[selectedSEID]
 	return p.stream(out, selectedSEID, selectedCodec, openMedia, func(media io.Writer) error { return send(media, selectedRate) }, stream.Mode)
 }
 
@@ -324,7 +339,16 @@ func codecConfiguration(mode config.Mode, codec []byte, kbps int) []byte {
 func (p *avdtpSession) stream(out io.Writer, seid byte, codec []byte, openMedia func() (io.WriteCloser, error), send func(io.Writer) error, mode config.Mode) (result error) {
 	const localSEID = 1
 	payload := append([]byte{seid << 2, localSEID << 2, 1, 0, 7, byte(len(codec))}, codec...)
+	base := payload
+	if p.delayEnabled {
+		payload = append(payload, delayCategory, 0)
+	}
 	_, err := p.command(setConfiguration, payload...)
+	var reject *rejection
+	if p.delayEnabled && errors.As(err, &reject) && (len(reject.payload) < 2 || reject.payload[0] == delayCategory) {
+		p.delayEnabled = false
+		_, err = p.command(setConfiguration, base...)
+	}
 	if err != nil {
 		return fmt.Errorf("configure %s on SEID %d: %w", mode, seid, err)
 	}
@@ -375,7 +399,7 @@ func (p *avdtpSession) close() {
 	if c, ok := p.link.(io.Closer); ok {
 		_ = c.Close()
 	}
-	*p = avdtpSession{}
+	*p = avdtpSession{onDelay: p.onDelay}
 }
 
 func (p *avdtpSession) run(ctx context.Context, path string, out io.Writer, retry bool, stream ipc.NativeStream, send func(io.Writer, int) error, capabilities func(ipc.CodecCapabilities)) error {
@@ -454,7 +478,7 @@ func requireTestSigning() error {
 		return err
 	}
 	if !testSigning {
-		return fmt.Errorf("Windows is not running in test-signing mode")
+		return fmt.Errorf("test-signing mode must be enabled in Windows")
 	}
 	return nil
 }

@@ -121,7 +121,9 @@ func (a *App) flushVolumeSave() {
 
 func (a *App) saveVolumeLocked() {
 	a.volumeSave = nil
-	_ = config.Save(a.s)
+	if err := config.Save(a.s); err != nil {
+		logf("save volume: %v", err)
+	}
 }
 
 func (a *App) writeNativeVolume(p *nativeProcess) {
@@ -145,6 +147,9 @@ func (a *App) writeNativeVolume(p *nativeProcess) {
 		}
 		if err == nil && p.volume.Endpoint == update.Endpoint {
 			p.volume = *update
+			if p.ready {
+				a.keepNativeVolumeLocked(p)
+			}
 		}
 		pulse := err == nil && !a.s.DisableAnimations
 		a.mu.Unlock()

@@ -18,6 +18,7 @@ import (
 	"sscv2/internal/driver"
 	"sscv2/internal/helper"
 	"sscv2/internal/ipc"
+	"sscv2/internal/realtime"
 )
 
 // RunWorker keeps the process alive across codec changes. Each change releases
@@ -218,6 +219,10 @@ releaseWait:
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func(stream ipc.NativeStream) {
+			defer realtime.Audio("native-stream")()
+			session.onDelay = func(delay uint16) {
+				_ = events.Write(ipc.Event{Ev: ipc.EventNativeDelay, Native: &stream, Status: &ipc.EngineStatus{SinkDelay100us: uint32(delay)}})
+			}
 			ready := func(kbps int) error {
 				playingStream.Store(true)
 				if address != 0 {

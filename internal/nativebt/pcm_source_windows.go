@@ -2,6 +2,7 @@ package nativebt
 
 import (
 	"context"
+	"sscv2/internal/realtime"
 	"sync"
 	"time"
 )
@@ -46,6 +47,7 @@ func (s *pcmSource) read(b []byte) (int, error) {
 	return n, s.err
 }
 func (s *pcmSource) pump(ctx context.Context, read func(context.Context, []byte) (int, error)) {
+	defer realtime.Audio("native-pcm")()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	var b [4096]byte

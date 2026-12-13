@@ -88,7 +88,7 @@ func switchNativeStereo(enable bool, service, address string) error {
 		instance := id[strings.LastIndexByte(id, '&')+1:]
 		mac, _, _ := strings.Cut(instance, "_")
 		if !strings.EqualFold(mac, strings.ReplaceAll(address, ":", "")) {
-			return errors.New("Buds stereo device does not match the configured address")
+			return errors.New("selected Buds stereo device does not match the configured address")
 		}
 	}
 	if !enable {
@@ -108,7 +108,7 @@ func switchNativeStereo(enable bool, service, address string) error {
 		return err
 	}
 	if !active {
-		return errors.New("Windows must be running in test-signing mode")
+		return errors.New("test-signing mode must be enabled in Windows")
 	}
 	staged, err := stageProbeINF()
 	if err != nil {
@@ -237,7 +237,7 @@ func installStereo(set windows.DevInfo, dev *windows.DevInfoData, inf string, di
 		return fmt.Errorf("bind native Bluetooth driver: %w", callErr)
 	}
 	if reboot != 0 {
-		return errors.New("Windows requested a restart to switch the stereo driver")
+		return errors.New("restart Windows to switch the stereo driver")
 	}
 	if disable {
 		if err := setStereoState(set, dev, windows.DICS_ENABLE); err != nil {

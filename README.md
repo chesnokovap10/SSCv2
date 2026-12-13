@@ -41,6 +41,13 @@ When the connected earbuds report a compatible Galaxy Buds equalizer mode, **Equ
 - In WinUSB mode, SSCv2 mutes the output it captures via WASAPI loopback and restores the mute state when it releases the output.
 - SSCv2 carries the headphone level and mute between codec mode and Windows when the Windows stereo endpoint is available. On reconnect, Windows may briefly expose the endpoint before SSCv2 can apply the saved level.
 - SSCv2 forwards headset media controls to Windows, including an AVRCP Pause command when the headphones send one. If the link drops during playback, SSCv2 can pause the player and wait for the headphones to reconnect in the selected mode.
+- By default, mute zeros the samples before encoding. **Settings → Fast unmute (WinUSB)** keeps sending audio once the headphones confirm zero volume. This avoids waiting for buffered silence to play out on unmute. Raising volume on the headphones may make audio audible. Leave this option off for private audio.
+
+### Audio and video sync
+
+During playback, **Device info…** shows the AVDTP delay reported by the headphones, when available. This estimates the headset part of the delay. If audio lags, try advancing it by that amount in your player and fine-tune with a video of a clap. SSCv2 cannot control video presentation in other apps.
+
+Capture, encoding and transport threads use Windows multimedia scheduling (MMCSS). WinUSB debug log lines starting with `audio ms` show interval p50/p95/p99 and maximum values for PCM age, encoding time, send wait, packet age and send interval. `sink100us` is the reported headset delay in tenths of a millisecond, or zero when unavailable.
 
 ### Codecs and bitrates
 

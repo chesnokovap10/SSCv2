@@ -55,6 +55,7 @@ type StereoVolume struct {
 }
 
 type Settings struct {
+	readFailed bool    // Never auto-save defaults over an unreadable user file.
 	Mode       Mode    `json:"mode"`
 	Headphones *Device `json:"headphones,omitempty"`
 	Mouse      *Device `json:"mouse,omitempty"`
@@ -62,6 +63,7 @@ type Settings struct {
 	VID                uint16 `json:"vid,omitempty"`
 	PID                uint16 `json:"pid,omitempty"`
 	HeadphonesVolume   *uint8 `json:"headphonesVolume,omitempty"`
+	FastMute           bool   `json:"fastMute,omitempty"`
 	HeadphonesMuted    bool   `json:"headphonesMuted,omitempty"`
 	WindowsTestSigning bool   `json:"windowsTestSigning,omitempty"`
 	// NativeA2DPAddress and NativeRenderBound record how to restore stock A2DP.
@@ -221,10 +223,11 @@ func Load() (*Settings, error) {
 		return s, nil
 	}
 	if err != nil {
+		s.readFailed = true
 		return s, err
 	}
 	if err := json.Unmarshal(b, s); err != nil {
-		return &Settings{Mode: ModeOff}, err
+		return &Settings{Mode: ModeOff, readFailed: true}, err
 	}
 	s.migrate()
 	logx.Printf("settings: loaded %s (%d bytes): %s", path, len(b), s.summary())
@@ -235,6 +238,9 @@ func Load() (*Settings, error) {
 func Save(s *Settings) error {
 	mu.Lock()
 	defer mu.Unlock()
+	if s.readFailed {
+		return errors.New("settings.json was not loaded, saving disabled")
+	}
 	err := WriteJSONAtomic(SettingsPath(), s)
 	logx.Printf("settings: saved %s by %s: %v", s.summary(), caller(), err)
 	return err

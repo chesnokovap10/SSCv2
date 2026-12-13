@@ -9,6 +9,7 @@ import (
 	"sscv2/internal/i18n"
 	"sscv2/internal/ipc"
 	"sscv2/internal/logx"
+	"sscv2/internal/tray"
 )
 
 func (a *App) setLang(lang string) {
@@ -60,4 +61,29 @@ func (a *App) startMonitor() {
 	}); err != nil {
 		logf("audio monitor: %v", err)
 	}
+}
+
+func (a *App) toggleFastMute() {
+	a.mu.Lock()
+	on := !a.s.FastMute
+	a.mu.Unlock()
+	if on && !tray.Ask("SSCv2", T("После подтверждения нулевой громкости звук продолжит передаваться в наушники. Если увеличить громкость на самих наушниках, звук может стать слышен. Включить быстрое снятие mute?", "Audio will keep streaming after the headset acknowledges zero volume. Raising volume on the headset may make it audible. Enable fast unmute?")) {
+		return
+	}
+	a.mu.Lock()
+	a.s.FastMute = on
+	err := config.Save(a.s)
+	if err != nil {
+		a.s.FastMute = !on
+	}
+	eng := a.eng
+	a.mu.Unlock()
+	if err != nil {
+		a.t.Balloon("SSCv2", err.Error(), 2)
+		return
+	}
+	if eng != nil {
+		eng.send(ipc.Command{Cmd: "fastMute", On: on})
+	}
+	a.t.RefreshMenu()
 }

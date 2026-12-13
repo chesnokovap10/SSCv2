@@ -174,3 +174,40 @@ func TestDiscoveryCacheBelongsToSignalingSession(t *testing.T) {
 		t.Fatal("cache survived connection loss")
 	}
 }
+
+func TestDelayReportingDuringSetupAndStream(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		link := &avdtpTestLink{replies: [][]byte{
+			{0x02, discover, 4, 8},
+			{0x12, getAllCapabilities, 7, 8, 0, 2, 0x80, 0, 0x84, 0x02, 0xee, 0x00, 8, 0},
+		}}
+		if fallback {
+			link.replies = append(link.replies, []byte{0x23, setConfiguration, 8, 0x29}, []byte{0x32, setConfiguration}, []byte{0x43, openStream, 0x12}, []byte{0x52, abort})
+		} else {
+			link.replies = append(link.replies, []byte{0x22, setConfiguration}, []byte{0xc0, delayReport, 4, 9, 0x60}, []byte{0x33, openStream, 0x12}, []byte{0x42, abort})
+		}
+		var delay uint16
+		p := avdtpSession{ctx: context.Background(), link: link, onDelay: func(v uint16) { delay = v }}
+		err := p.inspect(io.Discard, func() (io.WriteCloser, error) { t.Fatal("unexpected media"); return nil, nil }, nil, ipc.NativeStream{Mode: config.ModeAAC, BitrateKbps: 192}, nil)
+		if err == nil || len(link.replies) != 0 || !bytes.HasSuffix(link.writes[2], []byte{8, 0}) {
+			t.Fatal(err, link.writes)
+		}
+		if fallback {
+			if delay != 0 || p.delayEnabled || !bytes.Equal(link.writes[2][1:len(link.writes[2])-2], link.writes[3][1:]) {
+				t.Fatal(link.writes)
+			}
+			continue
+		}
+		if delay != 2400 || !bytes.Equal(link.writes[4], []byte{0xc2, delayReport}) {
+			t.Fatal(delay, link.writes)
+		}
+		for _, pkt := range [][]byte{{0xa0, delayReport, 4, 0, 9}, {0xb0, delayReport, 8, 2, 2}, {0xc0, delayReport, 4}} {
+			if err := p.streamingCommand(nil, pkt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if delay != 9 || link.writes[len(link.writes)-1][0] != 0xc3 {
+			t.Fatal(delay, link.writes)
+		}
+	}
+}

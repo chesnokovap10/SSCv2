@@ -5,7 +5,6 @@ package audio
 import (
 	"fmt"
 	"runtime"
-	"sscv2/internal/i18n"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -153,5 +152,3 @@ func InitCOM() error {
 	})
 	return mtaErr
 }
-
-var errNoDevice = i18n.Error("аудиоустройство не найдено", "audio device not found")

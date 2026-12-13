@@ -63,7 +63,7 @@ func EnsureBudsRender() error {
 		return err
 	}
 	if !active {
-		return errors.New("Windows must be running in test-signing mode")
+		return errors.New("test-signing mode must be enabled in Windows")
 	}
 	staged, err := stageBudsRender()
 	if err != nil {

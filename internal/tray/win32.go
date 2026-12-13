@@ -21,7 +21,6 @@ var (
 	pPostQuitMessage       = user32.NewProc("PostQuitMessage")
 	pPostMessageW          = user32.NewProc("PostMessageW")
 	pCreatePopupMenu       = user32.NewProc("CreatePopupMenu")
-	pAppendMenuW           = user32.NewProc("AppendMenuW")
 	pTrackPopupMenu        = user32.NewProc("TrackPopupMenu")
 	pDestroyMenu           = user32.NewProc("DestroyMenu")
 	pSetForegroundWindow   = user32.NewProc("SetForegroundWindow")

@@ -163,12 +163,26 @@ func serveAVRCP(ctx context.Context, link io.ReadWriter, out io.Writer, keys cha
 	}
 	var volumeHeader byte
 	attempted := int32(-1)
+	var attempts int
+	var confirmedZero bool
+	var retry <-chan time.Time
+	// A software gain cannot unmute a headset that is still at zero.
+	failed := func() {
+		volume.hardware.Store(false)
+		if confirmedZero && attempted > 0 && volume.target() == attempted {
+			if attempts < 3 {
+				retry = time.After(80 * time.Millisecond)
+			} else {
+				fmt.Fprintln(out, "Buds volume is still unconfirmed after unmute retries")
+			}
+		}
+	}
 	timeout := time.NewTimer(time.Second)
 	timeout.Stop()
 	defer timeout.Stop()
 	var confirmation <-chan time.Time
 	playbackStatus := func() byte {
-		if activity.LoudWithin(3 * time.Second) {
+		if activity.LoudWithin(650 * time.Millisecond) {
 			return 1 // playing
 		}
 		return 2 // paused
@@ -178,6 +192,11 @@ func serveAVRCP(ctx context.Context, link io.ReadWriter, out io.Writer, keys cha
 	var statusUpdates <-chan time.Time
 	var statusHeader, registeredStatus byte
 	sendVolume := func(level int32) error {
+		if attempted != level {
+			attempts = 0
+		}
+		retry = nil
+		attempts++
 		attempted = level
 		volumeHeader += 0x10 // next AVCTP transaction label
 		if err := send(avrcpFrame(volumeHeader, 0, 0x50, byte(level))); err != nil {
@@ -222,13 +241,20 @@ func serveAVRCP(ctx context.Context, link io.ReadWriter, out io.Writer, keys cha
 					return err
 				}
 			}
+		case <-retry:
+			retry = nil
+			if target := volume.target(); target == attempted {
+				if err := sendVolume(target); err != nil {
+					return err
+				}
+			}
 		case <-confirmation:
 			confirmation = nil
-			volume.hardware.Store(false)
+			failed()
 			fmt.Fprintln(out, "Buds did not confirm AVRCP volume")
 		case packet := <-packets:
 			if packet.err != nil {
-				return fmt.Errorf("Buds AVRCP read: %w", packet.err)
+				return fmt.Errorf("read Buds AVRCP: %w", packet.err)
 			}
 			p := packet.data
 			if response, key := avrcpButton(p); response != nil {
@@ -286,16 +312,18 @@ func serveAVRCP(ctx context.Context, link io.ReadWriter, out io.Writer, keys cha
 				timeout.Stop()
 				confirmation = nil
 				if p[3] != 0x09 || len(p) < 14 {
-					volume.hardware.Store(false)
+					failed()
 					fmt.Fprintln(out, "Buds rejected AVRCP volume")
 					continue
 				}
 				actual := int32(p[13])
 				if actual > min(attempted+budsVolumeStepTolerance, 127) || actual < attempted-budsVolumeStepTolerance || (actual == 0) != (attempted == 0) {
-					volume.hardware.Store(false)
+					failed()
 					fmt.Fprintf(out, "Buds AVRCP volume mismatch: requested %d, got %d\n", attempted, actual)
 					continue
 				}
+				confirmedZero = actual == 0
+				attempts = 0
 				volume.hardware.Store(true)
 				fmt.Fprintf(out, "AVRCP volume acknowledged: %d\n", actual)
 			}
