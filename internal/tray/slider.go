@@ -3,6 +3,7 @@ package tray
 import (
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -13,6 +14,7 @@ const (
 	wmMeasureItem = 0x002c
 	wmTimer       = 0x0113
 	wmMenuSelect  = 0x011f
+	sliderStep    = 4
 	mfOwnerDraw   = 0x0100
 )
 
@@ -44,6 +46,8 @@ type menuSlider struct {
 	menu                                              uintptr
 	scale                                             int32
 	level                                             uint8
+	wheelRemainder                                    int
+	lastSmoothScroll                                  time.Time
 	available, dragging, selected, muted, mutePressed bool
 }
 
@@ -164,6 +168,36 @@ func (t *Tray) refreshMenuSlider() {
 	}
 }
 
+func (t *Tray) acceptsVolumeWheel() bool {
+	s := t.volumeRow
+	return t.openMenu != nil && s != nil && s.available && !s.dragging && !s.mutePressed
+}
+
+func (t *Tray) scrollSlider(wp uintptr) {
+	s := t.volumeRow
+	const wheelDelta = 120
+	delta := int(int16(wp >> 16))
+	// The hook has no device ID. Fractional detents suggest a touchpad.
+	// Keep the same direction for whole detents within a smooth gesture.
+	now := time.Now()
+	if delta%wheelDelta != 0 || now.Sub(s.lastSmoothScroll) < 150*time.Millisecond {
+		s.lastSmoothScroll = now
+		delta = -delta
+	} else {
+		s.wheelRemainder = 0
+	}
+	total := s.wheelRemainder + delta*sliderStep
+	s.wheelRemainder = total % wheelDelta
+	level := min(127, max(0, int(s.level)+total/wheelDelta))
+	if level == 0 && total < 0 || level == 127 && total > 0 {
+		s.wheelRemainder = 0
+	}
+	if level != int(s.level) {
+		t.SetVolume(uint8(level))
+		t.refreshMenuSlider()
+	}
+}
+
 // TrackPopupMenu consumes its own input. Intercept only the slider gesture
 // so the native menu still handles submenus, dismissal and other commands.
 func menuFilter(code, wparam uintptr, m *msgT) uintptr {
@@ -175,6 +209,12 @@ func menuFilter(code, wparam uintptr, m *msgT) uintptr {
 		}
 		if s != nil {
 			switch m.message {
+			case wmMouseWheel, wmMouseHWheel:
+				// Some touchpad drivers send messages directly to the menu.
+				if t.acceptsVolumeWheel() {
+					t.scrollSlider(m.wParam)
+					return 1
+				}
 			case 0x0201, wmLButtonUp, 0x0200: // button down, button up, mouse move
 				r, ok := s.bounds()
 				if ok {
@@ -218,7 +258,7 @@ func menuFilter(code, wparam uintptr, m *msgT) uintptr {
 					return 1
 				}
 				if s.selected && s.available && (m.wParam == 0x25 || m.wParam == 0x27) {
-					step := 4
+					step := sliderStep
 					if m.wParam == 0x25 {
 						step = -step
 					}
@@ -243,6 +283,11 @@ func (t *Tray) sliderMessage(msg, wp, lp uintptr) bool {
 		return false
 	}
 	switch msg {
+	case sliderWheelMsg:
+		if lp == s.menu && t.acceptsVolumeWheel() {
+			t.scrollSlider(wp)
+		}
+		return true
 	case wmMenuSelect:
 		if lp != s.menu || int(wp&0xffff) != s.id {
 			s.selected = false

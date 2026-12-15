@@ -37,6 +37,7 @@ When the connected earbuds report a compatible Galaxy Buds equalizer mode, **Equ
 ### Volume and mute
 
 - Use the **Headphone volume** slider, its mute button or the keyboard volume keys in codec mode. The scale is **0–127**, with a keyboard step of **4**. The slider stays visible while the stream starts and in **Off** mode.
+- While the SSCv2 menu is open, scroll anywhere with the mouse wheel or two fingers on the touchpad. Scroll up or right to raise the volume, down or left to lower it.
 - SSCv2 sends volume changes to the headphones over AVRCP in both native Bluetooth and WinUSB modes. If the headphones do not confirm the requested level, SSCv2 can apply volume to PCM before encoding. Volume changes made on the headphones are independent of the SSCv2 slider.
 - In WinUSB mode, SSCv2 mutes the output it captures via WASAPI loopback and restores the mute state when it releases the output.
 - SSCv2 carries the headphone level and mute between codec mode and Windows when the Windows stereo endpoint is available. On reconnect, Windows may briefly expose the endpoint before SSCv2 can apply the saved level.
